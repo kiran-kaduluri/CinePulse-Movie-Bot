@@ -192,7 +192,7 @@ class BMSScraper(BaseScraper):
             if not showtimes:
                 continue
 
-            label = _extract_variant_label(body_text, et_code)
+            label = _extract_variant_label(body_text, movie_url, et_code)
             open_variants.append(
                 VariantResult(
                     variant_key=f"{et_code}:{target_date}",
