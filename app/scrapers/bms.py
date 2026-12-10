@@ -44,17 +44,24 @@ def _matches_slot(showtime: str, slot: str) -> bool:
     return True
 
 
-def _extract_variant_label(body_text: str, et_code: str) -> str:
-    """Extract readable title + language/format (e.g., 'Avengers: Doomsday - (Telugu) | Telugu - 3D')."""
-    lines = [ln.strip() for ln in body_text.splitlines() if ln.strip()]
-    title_line = ""
-    format_line = ""
+def _extract_variant_label(body_text: str, movie_url: str, et_code: str) -> str:
+    """Build clean movie title from URL slug and append detected language/format."""
+    parsed = _parse_bms_url(movie_url)
+    if parsed:
+        _, slug, _ = parsed
+        clean_slug = re.sub(
+            r"-(?:english|telugu|hindi|tamil|malayalam|kannada|3d|2d|imax|4dx)$",
+            "",
+            slug,
+            flags=re.I,
+        )
+        title_line = " ".join(w.capitalize() for w in clean_slug.split("-"))
+    else:
+        title_line = et_code
 
-    skip_words = ("bookmyshow", "search", "skip to main content", "sign in", "select region", "movies", "stream", "events", "plays", "sports")
-    for ln in lines[:25]:
-        low = ln.lower()
-        if not title_line and len(ln) > 3 and not any(w in low for w in skip_words):
-            title_line = ln
+    format_line = ""
+    for ln in body_text.splitlines()[:35]:
+        ln = ln.strip()
         if re.search(
             r"\b(Telugu|English|Hindi|Tamil|Malayalam|Kannada)\s*-\s*(2D|3D|IMAX|4DX|ICE|SCREENX)\b",
             ln,
@@ -63,10 +70,9 @@ def _extract_variant_label(body_text: str, et_code: str) -> str:
             format_line = ln
             break
 
-    if title_line and format_line and format_line.lower() not in title_line.lower():
+    if format_line and format_line.lower() not in title_line.lower():
         return f"{title_line} ({format_line})"
-    return title_line or format_line or et_code
-
+    return title_line
 
 def _parse_theaters_and_times(
     body_text: str, target_theaters: list[str], showtime_slot: str
