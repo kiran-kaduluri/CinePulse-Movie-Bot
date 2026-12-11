@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
-from urllib.parse import urlparse
+import json
+from urllib.parse import parse_qs, urlparse
 import httpx
 from playwright.async_api import async_playwright
 from playwright_stealth import Stealth
@@ -9,14 +10,44 @@ from app.scrapers.bms import BMSScraper
 from app.scrapers.district import DistrictScraper
 
 
+def _district_url_from_onelink(expanded_url: str) -> str | None:
+    """Build canonical district.in/movies/... URL from OneLink link_params query JSON."""
+    parsed = urlparse(expanded_url)
+    params = parse_qs(parsed.query)
+    raw_link_params = params.get("link_params", [None])[0]
+    if not raw_link_params:
+        return None
+    try:
+        data = json.loads(raw_link_params)
+        movie_id = str(data.get("movie_id", "")).strip()
+        movie_name = str(data.get("movie_name", "")).strip()
+        if movie_id and movie_name:
+            slug = re.sub(r"[^a-z0-9]+", "-", movie_name.lower()).strip("-")
+            mv_code = movie_id if movie_id.upper().startswith("MV") else f"MV{movie_id}"
+            return f"https://www.district.in/movies/{slug}-movie-tickets-{mv_code}"
+    except Exception:
+        pass
+    return None
+
+
 def resolve_short_url(url: str) -> str:
     """Expand link.district.in short redirect URLs to their full district.in/movies/... URL."""
-    if "link.district.in" in url.lower():
-        try:
-            resp = httpx.get(url, follow_redirects=True, timeout=12)
-            return str(resp.url)
-        except Exception:
-            pass
+    lower = url.lower()
+    if "link.district.in" in lower or "link_params=" in lower:
+        expanded = url
+        if "link.district.in" in lower:
+            try:
+                resp = httpx.get(
+                    url,
+                    follow_redirects=True,
+                    timeout=12,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                )
+                expanded = str(resp.url)
+            except Exception:
+                pass
+        canonical = _district_url_from_onelink(expanded)
+        return canonical or expanded
     return url
 
 

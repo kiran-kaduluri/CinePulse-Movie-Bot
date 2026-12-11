@@ -80,7 +80,10 @@ def main() -> None:
         states={
             SELECT_DATE: [CallbackQueryHandler(date_chosen, pattern=r"^DATE:")],
             TYPING_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, custom_date_typed)],
-            SELECT_THEATER: [CallbackQueryHandler(theater_chosen, pattern=r"^THEATER:")],
+            SELECT_THEATER: [
+                CallbackQueryHandler(theater_chosen, pattern=r"^THEATER:"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, custom_theater_typed),
+            ],
             TYPING_THEATER: [MessageHandler(filters.TEXT & ~filters.COMMAND, custom_theater_typed)],
             SELECT_SLOT: [CallbackQueryHandler(slot_chosen, pattern=r"^SLOT:")],
             TYPING_MOVIE_SEARCH: [MessageHandler(filters.TEXT & ~filters.COMMAND, movie_search_typed)],
