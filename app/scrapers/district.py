@@ -13,6 +13,8 @@ class DistrictScraper(BaseScraper):
         showtime_slot: str = "ANY",
     ) -> ScrapeResult:
         try:
+            from app.scrapers.factory import resolve_short_url
+            movie_url = resolve_short_url(movie_url)
             formatted_date = f"{target_date[:4]}-{target_date[4:6]}-{target_date[6:8]}"
             clean_url = movie_url.split("?")[0].rstrip("/")
             target_url = f"{clean_url}?fromdate={formatted_date}"
