@@ -1,7 +1,30 @@
+﻿import asyncio
 import re
-from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
-from playwright.async_api import Page, Route
+from dataclasses import dataclass, field
+from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi_requests
+
+
+def html_to_text(html: str) -> str:
+    """Convert raw HTML to clean newline-separated visible text."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "svg"]):
+        tag.decompose()
+    text = soup.get_text(separator="\n")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines)
+
+
+async def fetch_url_cffi(url: str, timeout: int = 20) -> tuple[int, str, str]:
+    """Fetch a URL using curl_cffi Chrome impersonation in a worker thread.
+    Returns (status_code, final_url, html_text).
+    """
+    def _do_get() -> tuple[int, str, str]:
+        resp = cffi_requests.get(url, impersonate="chrome", timeout=timeout, allow_redirects=True)
+        return resp.status_code, str(resp.url), resp.text
+
+    return await asyncio.to_thread(_do_get)
 
 
 @dataclass
@@ -30,19 +53,6 @@ ShowtimeResult = ScrapeResult
 
 
 class BaseScraper(ABC):
-    @staticmethod
-    async def optimize_page(page: Page) -> None:
-        async def _handle_route(route: Route) -> None:
-            try:
-                if route.request.resource_type in ("image", "media", "font"):
-                    await route.abort()
-                else:
-                    await route.continue_()
-            except Exception:
-                pass
-
-        await page.route("**/*", _handle_route)
-
     @staticmethod
     def filter_showtimes(text: str, slot: str = "ANY") -> list[str]:
         times = sorted(
@@ -77,7 +87,6 @@ class BaseScraper(ABC):
     @abstractmethod
     async def check_tickets(
         self,
-        page: Page,
         movie_url: str,
         target_date: str,
         target_theaters: list[str],

@@ -1,7 +1,6 @@
-import re
+﻿import re
 from urllib.parse import urlparse
-from playwright.async_api import Page
-from app.scrapers.base import BaseScraper, ScrapeResult, VariantResult
+from app.scrapers.base import BaseScraper, ScrapeResult, VariantResult, fetch_url_cffi, html_to_text
 
 
 def _parse_bms_url(movie_url: str) -> tuple[str, str, str] | None:
@@ -45,7 +44,6 @@ def _matches_slot(showtime: str, slot: str) -> bool:
 
 
 def _extract_variant_label(body_text: str, movie_url: str, et_code: str) -> str:
-    """Build clean movie title from URL slug and append detected language/format."""
     parsed = _parse_bms_url(movie_url)
     if parsed:
         _, slug, _ = parsed
@@ -73,6 +71,7 @@ def _extract_variant_label(body_text: str, movie_url: str, et_code: str) -> str:
     if format_line and format_line.lower() not in title_line.lower():
         return f"{title_line} ({format_line})"
     return title_line
+
 
 def _parse_theaters_and_times(
     body_text: str, target_theaters: list[str], showtime_slot: str
@@ -123,33 +122,27 @@ def _parse_theaters_and_times(
 
 
 class BMSScraper(BaseScraper):
-    async def _discover_all_et_codes(self, page: Page, movie_url: str, primary_et: str) -> list[str]:
-        """Discover all language/format ET codes (English, Telugu, Hindi, 2D, 3D, IMAX) for this movie."""
+    async def _discover_all_et_codes(self, movie_url: str, primary_et: str) -> list[str]:
         et_codes: list[str] = [primary_et]
         parsed = _parse_bms_url(movie_url)
         if not parsed:
             return et_codes
 
         city, slug, _ = parsed
-        # Strip language suffix from slug to get base slug (e.g., 'avengers-doomsday-english' -> 'avengers-doomsday')
         base_slug = re.sub(
             r"-(?:english|telugu|hindi|tamil|malayalam|kannada|3d|2d|imax|4dx)$",
             "",
             slug,
             flags=re.I,
         )
-
-        # If user explicitly picked a language-specific URL, check only that ET code
         if base_slug != slug:
             return et_codes
 
         info_url = f"https://in.bookmyshow.com/movies/{city}/{slug}/{primary_et}"
         try:
-            await page.goto(info_url, wait_until="domcontentloaded", timeout=20000)
-            await page.wait_for_timeout(1200)
-            html = await page.content()
-
-            # Find all ET00XXXXXX codes linked with this movie slug in page links or embedded JSON
+            status, _, html = await fetch_url_cffi(info_url, timeout=20)
+            if status != 200:
+                return et_codes
             for m in re.finditer(
                 rf"(?:{re.escape(base_slug)}[^\"'\s<>]*/|/buytickets/|\"eventCode\"\s*:\s*\"|\"etCode\"\s*:\s*\")(ET00\d{{6}})",
                 html,
@@ -161,11 +154,10 @@ class BMSScraper(BaseScraper):
         except Exception:
             pass
 
-        return et_codes[:8]  # Cap at 8 language/format variants per movie
+        return et_codes[:8]
 
     async def check_tickets(
         self,
-        page: Page,
         movie_url: str,
         target_date: str,
         target_theaters: list[str],
@@ -176,7 +168,7 @@ class BMSScraper(BaseScraper):
             return ScrapeResult(is_open=False, booking_url=movie_url)
 
         city, slug, primary_et = parsed
-        et_codes = await self._discover_all_et_codes(page, movie_url, primary_et)
+        et_codes = await self._discover_all_et_codes(movie_url, primary_et)
 
         open_variants: list[VariantResult] = []
         all_theaters: list[str] = []
@@ -186,14 +178,16 @@ class BMSScraper(BaseScraper):
 
         for et_code in et_codes:
             direct_url = f"https://in.bookmyshow.com/movies/{city}/{slug}/buytickets/{et_code}/{target_date}"
-            await page.goto(direct_url, wait_until="domcontentloaded", timeout=25000)
-            await page.wait_for_timeout(1800)
-            last_url = page.url
+            try:
+                status, final_url, html = await fetch_url_cffi(direct_url, timeout=25)
+            except Exception as exc:
+                return ScrapeResult(is_open=False, booking_url=last_url, error=str(exc))
 
-            if "/buytickets/" not in page.url or target_date not in page.url:
+            last_url = final_url
+            if status != 200 or "/buytickets/" not in final_url or target_date not in final_url:
                 continue
 
-            body_text = await page.inner_text("body")
+            body_text = html_to_text(html)
             theaters, showtimes = _parse_theaters_and_times(body_text, target_theaters, showtime_slot)
             if not showtimes:
                 continue
@@ -205,7 +199,7 @@ class BMSScraper(BaseScraper):
                     label=label,
                     theaters=theaters,
                     showtimes=showtimes,
-                    booking_url=page.url,
+                    booking_url=final_url,
                     raw_text=body_text,
                 )
             )

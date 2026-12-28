@@ -1,4 +1,7 @@
-import logging
+﻿import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from telegram import BotCommand
 from telegram.ext import (
     Application,
@@ -10,7 +13,7 @@ from telegram.ext import (
     filters,
 )
 
-from app.config import BOT_TOKEN, CHECK_INTERVAL_SECONDS
+from app.config import BOT_TOKEN, CHECK_INTERVAL_SECONDS, PORT
 from app.database.db import init_db
 from app.scrapers.catalog import fetch_city_movies
 from app.bot.handlers import (
@@ -42,12 +45,27 @@ from app.scheduler.worker import check_all_targets
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     level=logging.INFO,
-    handlers=[
-        logging.FileHandler("D:/cinepulse-bot/bot.log", encoding="utf-8"),
-        logging.StreamHandler(),
-    ],
+    handlers=[logging.StreamHandler()],
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"CinePulse is running")
+
+    def log_message(self, format: str, *args) -> None:
+        pass  # Keep Render logs clean
+
+
+def start_health_server() -> None:
+    port = int(os.getenv("PORT", str(PORT)))
+    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    logging.info("Health-check server listening on port %d", port)
+    server.serve_forever()
 
 
 async def post_init(application: Application) -> None:
@@ -66,6 +84,8 @@ async def post_init(application: Application) -> None:
 
 
 def main() -> None:
+    threading.Thread(target=start_health_server, daemon=True).start()
+
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
 
     conv_handler = ConversationHandler(
