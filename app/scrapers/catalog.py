@@ -1,9 +1,11 @@
 ﻿import logging
+import os
 import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urljoin
 import httpx
+import psycopg
 from bs4 import BeautifulSoup
 from app.scrapers.base import fetch_url_cffi
 from app.scrapers.factory import extract_movie_name
@@ -37,6 +39,31 @@ class CatalogMovie:
 
 _CATALOG_CACHE: dict[str, tuple[float, list[CatalogMovie]]] = {}
 CACHE_TTL_SECONDS = 900  # Refresh every 15 minutes
+
+
+def _load_bms_from_db(city_slug: str) -> list[CatalogMovie]:
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url or not db_url.startswith("postgres"):
+        return []
+    city_label = SUPPORTED_CITIES.get(city_slug, city_slug.title())
+    try:
+        with psycopg.connect(db_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT title, url FROM catalog_movies
+                    WHERE city_slug = %s AND platform = 'BMS'
+                    ORDER BY updated_at DESC
+                    """,
+                    (city_slug,),
+                )
+                return [
+                    CatalogMovie(title=row[0], city=city_label, platform="BMS", url=row[1])
+                    for row in cur.fetchall()
+                ]
+    except Exception as exc:
+        logger.warning("DB fallback read failed for %s: %s", city_slug, exc)
+        return []
 
 
 def _is_valid_district_movie_url(clean_url: str) -> bool:
@@ -84,15 +111,10 @@ def _extract_hrefs_from_html(html: str, base_url: str, platform: str, city_slug:
         hrefs.append(urljoin(base_url, a["href"]))
 
     if platform == "BMS":
-        # Direct full paths if present
-        for m in re.finditer(r"(/movies/[^\"'\s<>]+/ET00\d+)", html, re.I):
-            hrefs.append(urljoin("https://in.bookmyshow.com", m.group(1)))
-
-        # Pair separate /movies/<slug> and ET00XXXXXX entries found in BMS explore HTML
-        slugs = list(dict.fromkeys(re.findall(r"/movies/([a-z0-9-]+)", html, re.I)))
-        slugs = [s for s in slugs if s.lower() not in SUPPORTED_CITIES and not s.lower().startswith("et00")]
-        et_codes = list(dict.fromkeys(re.findall(r"ET00\d{6}", html)))
-        for slug, code in zip(slugs, et_codes):
+        # Matches both /movies/<slug>/ET00XXXXXX and /movies/<city>/<slug>/ET00XXXXXX
+        pattern = re.compile(r"/movies/(?:[^/\"'\s<>]+/)?([a-z0-9-]+)/(ET00\d+)", re.I)
+        for m in pattern.finditer(html):
+            slug, code = m.group(1), m.group(2).upper()
             hrefs.append(f"https://in.bookmyshow.com/movies/{city_slug}/{slug}/{code}")
 
     elif platform == "DISTRICT":
@@ -149,6 +171,13 @@ async def fetch_city_movies(city_slug: str, force_refresh: bool = False) -> list
                 _extract_links_from_hrefs(hrefs, platform, city_slug, discovered)
             except Exception as exc:
                 logger.warning("Catalog scan failed for %s: %s", scan_url, exc)
+
+    has_bms = any(m.platform == "BMS" for m in discovered.values())
+    if not has_bms:
+        for m in _load_bms_from_db(city_slug):
+            key = f"BMS:{m.title.lower()}"
+            if key not in discovered:
+                discovered[key] = m
 
     results = _interleave_platforms(list(discovered.values()))
     if results:
