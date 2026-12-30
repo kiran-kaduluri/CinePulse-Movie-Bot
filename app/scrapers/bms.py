@@ -1,6 +1,9 @@
-﻿import re
+﻿import logging
+import re
 from urllib.parse import urlparse
 from app.scrapers.base import BaseScraper, ScrapeResult, VariantResult, fetch_url_cffi, html_to_text
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_bms_url(movie_url: str) -> tuple[str, str, str] | None:
@@ -184,7 +187,19 @@ class BMSScraper(BaseScraper):
                 return ScrapeResult(is_open=False, booking_url=last_url, error=str(exc))
 
             last_url = final_url
-            if status != 200 or "/buytickets/" not in final_url or target_date not in final_url:
+            logger.info(
+                "[BMS] status=%s len=%s final_url=%s",
+                status,
+                len(html) if html else 0,
+                final_url,
+            )
+            if status != 200:
+                return ScrapeResult(
+                    is_open=False,
+                    booking_url=last_url,
+                    error=f"HTTP {status}",
+                )
+            if "/buytickets/" not in final_url or target_date not in final_url:
                 continue
 
             body_text = html_to_text(html)
